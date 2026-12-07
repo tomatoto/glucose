@@ -173,6 +173,55 @@ def today_in_tz(tz_name: str) -> date:
     return datetime.now(timezone.utc).astimezone(ZoneInfo(tz_name)).date()
 
 
+def _fetch_daily_logs(cursor, utc_start: str, utc_end: str, to_local) -> tuple:
+    """Fetch supplement, event, and diet records in [utc_start, utc_end) as local-time tuples."""
+    cursor.execute(
+        '''SELECT timestamp, supplement_name, supplement_amount
+           FROM supplement_intake si JOIN supplements s ON si.supplement_id = s.id
+           WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp''',
+        (utc_start, utc_end),
+    )
+    supplements = [(to_local(r[0]), r[1], r[2]) for r in cursor.fetchall()]
+
+    cursor.execute(
+        'SELECT timestamp, event_name, event_notes FROM event WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp',
+        (utc_start, utc_end),
+    )
+    events = [(to_local(r[0]), r[1], r[2]) for r in cursor.fetchall()]
+
+    cursor.execute(
+        '''SELECT timestamp, nutrition_name, nutrition_kcal
+           FROM intake i JOIN nutrition n ON i.nutrition_id = n.id
+           WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp''',
+        (utc_start, utc_end),
+    )
+    intakes = [(to_local(r[0]), r[1], r[2]) for r in cursor.fetchall()]
+    return supplements, events, intakes
+
+
+def _format_daily_logs(day_supplements, day_events, day_intakes) -> tuple:
+    """Format a day's supplement, event, and diet records into export strings."""
+    med_str = '; '.join(f"{d[0].strftime('%H:%M')} {d[1]} {d[2]:g}" for d in day_supplements)
+
+    event_strs = []
+    for d in day_events:
+        note = f" ({d[2]})" if d[2] else ""
+        event_strs.append(f"{d[0].strftime('%H:%M')} {d[1]}{note}")
+    evt_str = '; '.join(event_strs)
+
+    diet_strs = []
+    total_kcal = 0
+    for d in day_intakes:
+        diet_strs.append(f"{d[0].strftime('%H:%M')} {d[1]} {d[2]:g}kcal")
+        total_kcal += d[2]
+
+    diet_str = '; '.join(diet_strs)
+    if total_kcal > 0:
+        diet_str += f" (Total: {total_kcal:g}kcal)"
+
+    return med_str, evt_str, diet_str
+
+
 # ============================================================================
 # Business Logic Functions
 # ============================================================================
@@ -724,7 +773,6 @@ def get_glucose_levels_from_window_start(cursor, window_start_dt):
 
 def predict_next_window(lookback_days=30, tz_name='UTC'):
     """
-    Predict next glucose level and insulin dose using statistical baseline.
 
     Args:
         lookback_days: Number of days of historical data to use (default: 30)
@@ -733,7 +781,6 @@ def predict_next_window(lookback_days=30, tz_name='UTC'):
     Returns:
         dict: Prediction results with glucose, insulin, confidence, and warnings
     """
-    # Calculate lookback start time in UTC
     now = datetime.now(timezone.utc)
     now_local = now.astimezone(ZoneInfo(tz_name))
     lookback_start = (now - timedelta(days=lookback_days)).strftime('%Y-%m-%d %H:%M:%S')
@@ -1132,8 +1179,32 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
         self._set_headers()
 
     def log_message(self, format, *args):
-        """Route HTTP request logs through the standard logger."""
+        """Route HTTP server messages through the standard logger."""
         logger.info(format % args)
+
+    def log_request(self, code='-', size='-'):
+        """Log request context useful for identifying clients and scanners."""
+        status = code.value if hasattr(code, 'value') else code
+        raw_request = getattr(self, 'raw_requestline', b'')
+        requestline = getattr(self, 'requestline', '')
+        if not requestline and raw_request:
+            requestline = raw_request[:256].decode('latin-1', errors='replace').rstrip()
+        path = urllib.parse.urlsplit(self.path).path if hasattr(self, 'path') else '-'
+        headers = getattr(self, 'headers', None)
+        user_agent = headers.get('User-Agent', '-') if headers else '-'
+        referer = headers.get('Referer', '-') if headers else '-'
+        host = headers.get('Host', '-') if headers else '-'
+        client_ip, client_port = self.client_address[:2]
+        logger.info(
+            'HTTP access client=%s:%s method=%s path=%r protocol=%s status=%s '
+            'bytes=%s host=%r user_agent=%r referer=%r',
+            client_ip, client_port, getattr(self, 'command', '-'), path,
+            getattr(self, 'request_version', '-'), status, size, host,
+            user_agent, referer,
+        )
+        if not hasattr(self, 'path') and raw_request:
+            logger.info('HTTP malformed request client=%s:%s raw_request=%r',
+                        client_ip, client_port, requestline)
 
     def do_GET(self):
         try:
@@ -1163,6 +1234,7 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
                 '/api/dashboard/risk-metrics': lambda: self.handle_get_risk_metrics(query_params),
                 '/api/dashboard/prediction': lambda: self.handle_get_prediction(query_params),
                 '/api/export': lambda: self.handle_get_export(query_params),
+                '/api/export/json': lambda: self.handle_get_json_export(query_params),
             }
 
             if path in route_handlers:
@@ -1570,6 +1642,10 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
 
     def handle_get_export(self, query_params):
         export_format = query_params.get('format', ['xlsx'])[0]
+
+        if export_format == 'csv24':
+            self.handle_get_24h_csv_export(query_params)
+            return
         
         if export_format == 'xlsx':
             try:
@@ -1594,32 +1670,20 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
         next_day_str = next_day.strftime('%Y-%m-%d')
         _, utc_end = to_utc_range(next_day_str, tz_name)
 
+        tz = ZoneInfo(tz_name)
+        def to_local(utc_str):
+            return datetime.strptime(utc_str, '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc).astimezone(tz)
+
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute('SELECT timestamp, level FROM glucose WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp', (utc_start, utc_end))
             glucoses = cursor.fetchall()
             cursor.execute('SELECT timestamp, level FROM insulin WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp', (utc_start, utc_end))
             insulins = cursor.fetchall()
-            cursor.execute('''SELECT timestamp, supplement_name, supplement_amount 
-                              FROM supplement_intake si JOIN supplements s ON si.supplement_id = s.id 
-                              WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp''', (utc_start, utc_end))
-            supplements = cursor.fetchall()
-            cursor.execute('SELECT timestamp, event_name, event_notes FROM event WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp', (utc_start, utc_end))
-            events = cursor.fetchall()
-            cursor.execute('''SELECT timestamp, nutrition_name, nutrition_kcal 
-                              FROM intake i JOIN nutrition n ON i.nutrition_id = n.id 
-                              WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp''', (utc_start, utc_end))
-            intakes = cursor.fetchall()
-
-        tz = ZoneInfo(tz_name)
-        def to_local(utc_str):
-            return datetime.strptime(utc_str, '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc).astimezone(tz)
+            s_data, e_data, d_data = _fetch_daily_logs(cursor, utc_start, utc_end, to_local)
             
         g_data = [(to_local(r[0]), r[1]) for r in glucoses]
         i_data = [(to_local(r[0]), r[1]) for r in insulins]
-        s_data = [(to_local(r[0]), r[1], r[2]) for r in supplements]
-        e_data = [(to_local(r[0]), r[1], r[2]) for r in events]
-        d_data = [(to_local(r[0]), r[1], r[2]) for r in intakes]
 
         start_dt = datetime.strptime(start_date, '%Y-%m-%d').date()
         end_dt = datetime.strptime(end_date, '%Y-%m-%d').date()
@@ -1741,23 +1805,7 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
             am_cells = place_glucoses(am_anchor, am_glucoses)
             pm_cells = place_glucoses(pm_anchor, pm_glucoses)
             
-            med_str = '; '.join([f"{d[0].strftime('%H:%M')} {d[1]} {d[2]:g}" for d in day_s])
-            
-            event_strs = []
-            for d in day_e:
-                note = f" ({d[2]})" if d[2] else ""
-                event_strs.append(f"{d[0].strftime('%H:%M')} {d[1]}{note}")
-            evt_str = '; '.join(event_strs)
-            
-            diet_strs = []
-            total_kcal = 0
-            for d in day_d:
-                diet_strs.append(f"{d[0].strftime('%H:%M')} {d[1]} {d[2]:g}kcal")
-                total_kcal += d[2]
-            
-            diet_str = '; '.join(diet_strs)
-            if total_kcal > 0:
-                diet_str += f" (Total: {total_kcal:g}kcal)"
+            med_str, evt_str, diet_str = _format_daily_logs(day_s, day_e, day_d)
                 
             row = [
                 current_date.strftime('%b %d, %Y'),
@@ -1802,6 +1850,206 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
         
         self.send_response(200)
         self.send_header('Content-Type', content_type)
+        self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
+        self.send_header('Content-Length', str(len(output_bytes)))
+        self.end_headers()
+        self.wfile.write(output_bytes)
+
+    def handle_get_24h_csv_export(self, query_params):
+        """Export one local calendar day per CSV row with insulin-relative glucose times."""
+        try:
+            tz_name = parse_tz(query_params, required=True)
+        except ValueError as e:
+            self._send_error_json(str(e), 400)
+            return
+
+        today = today_in_tz(tz_name)
+        start_date = query_params.get('start_date', [f'{today.year}-{today.month:02d}-01'])[0]
+        end_date = query_params.get('end_date', [today.strftime('%Y-%m-%d')])[0]
+        utc_start, _ = to_utc_range(start_date, tz_name)
+        day_after_end = (datetime.strptime(end_date, '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d')
+        _, utc_end = to_utc_range(day_after_end, tz_name)
+
+        tz = ZoneInfo(tz_name)
+
+        def to_local(utc_str):
+            return datetime.strptime(utc_str, '%Y-%m-%d %H:%M:%S').replace(
+                tzinfo=timezone.utc
+            ).astimezone(tz)
+
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''SELECT timestamp, level FROM glucose
+                              WHERE timestamp >= ? AND timestamp < ?
+                              ORDER BY timestamp''', (utc_start, utc_end))
+            glucoses = cursor.fetchall()
+            # Include the last dose before the selected range, so blood glucose
+            # readings in the early morning can still show their correct +time.
+            cursor.execute('''SELECT timestamp, level FROM insulin
+                              WHERE timestamp < ? ORDER BY timestamp''', (utc_end,))
+            insulins = cursor.fetchall()
+            s_data, e_data, d_data = _fetch_daily_logs(cursor, utc_start, utc_end, to_local)
+
+        glucose_data = [(to_local(timestamp), level) for timestamp, level in glucoses]
+        insulin_data = [(to_local(timestamp), level) for timestamp, level in insulins]
+
+        csv_output = io.StringIO()
+        writer = csv.writer(csv_output)
+        writer.writerow(['Date', 'AMPS', 'PMPS'] + [f'{hour:02d}' for hour in range(24)] + ['藥品', '事件', '飲食熱量'])
+
+        insulin_index = 0
+        last_insulin = None
+        current_date = datetime.strptime(start_date, '%Y-%m-%d').date()
+        final_date = datetime.strptime(end_date, '%Y-%m-%d').date()
+        glucose_index = 0
+
+        while current_date <= final_date:
+            day_end = current_date + timedelta(days=1)
+            cells = [[] for _ in range(24)]
+
+            while (glucose_index < len(glucose_data)
+                   and glucose_data[glucose_index][0].date() < current_date):
+                glucose_index += 1
+
+            while (glucose_index < len(glucose_data)
+                   and glucose_data[glucose_index][0].date() < day_end):
+                glucose_time, glucose_level = glucose_data[glucose_index]
+                while (insulin_index < len(insulin_data)
+                       and insulin_data[insulin_index][0] <= glucose_time):
+                    last_insulin = insulin_data[insulin_index]
+                    insulin_index += 1
+
+                if last_insulin:
+                    elapsed_minutes = int((glucose_time - last_insulin[0]).total_seconds() // 60)
+                    elapsed = f'+{elapsed_minutes // 60}'
+                else:
+                    elapsed = 'no prior dose'
+                cells[glucose_time.hour].append(
+                    f'{glucose_level:g} ({elapsed})'
+                )
+                glucose_index += 1
+
+            day_insulins = [
+                (dose_time, dose_level) for dose_time, dose_level in insulin_data
+                if dose_time.date() == current_date
+            ]
+            amps = '; '.join(
+                f'{dose_time:%H:%M} {dose_level:g} U'
+                for dose_time, dose_level in day_insulins
+                if dose_time.hour < 12
+            )
+            pmps = '; '.join(
+                f'{dose_time:%H:%M} {dose_level:g} U'
+                for dose_time, dose_level in day_insulins
+                if dose_time.hour >= 12
+            )
+            day_s = [d for d in s_data if d[0].date() == current_date]
+            day_e = [d for d in e_data if d[0].date() == current_date]
+            day_d = [d for d in d_data if d[0].date() == current_date]
+            med_str, evt_str, diet_str = _format_daily_logs(day_s, day_e, day_d)
+
+            writer.writerow([
+                current_date.isoformat(),
+                amps,
+                pmps,
+                *[' | '.join(cell) for cell in cells],
+                med_str,
+                evt_str,
+                diet_str,
+            ])
+            current_date = day_end
+
+        output_bytes = '\ufeff'.encode('utf-8') + csv_output.getvalue().encode('utf-8')
+        filename = f'glucose_24h_export_{start_date}_to_{end_date}.csv'
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/csv; charset=utf-8')
+        self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
+        self.send_header('Content-Length', str(len(output_bytes)))
+        self.end_headers()
+        self.wfile.write(output_bytes)
+
+    def handle_get_json_export(self, query_params):
+        """Export compact raw table records for a local date range."""
+        try:
+            tz_name = parse_tz(query_params, required=True)
+        except ValueError as e:
+            self._send_error_json(str(e), 400)
+            return
+
+        today = today_in_tz(tz_name)
+        start_date = query_params.get('start_date', [f'{today.year}-{today.month:02d}-01'])[0]
+        end_date = query_params.get('end_date', [today.strftime('%Y-%m-%d')])[0]
+        utc_start, _ = to_utc_range(start_date, tz_name)
+        day_after_end = (datetime.strptime(end_date, '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d')
+        _, utc_end = to_utc_range(day_after_end, tz_name)
+
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''SELECT id, timestamp, level FROM glucose
+                              WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp''',
+                           (utc_start, utc_end))
+            glucose = cursor.fetchall()
+            cursor.execute('''SELECT id, timestamp, level FROM insulin
+                              WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp''',
+                           (utc_start, utc_end))
+            insulin = cursor.fetchall()
+            cursor.execute('''SELECT i.id, i.timestamp, i.nutrition_id, n.nutrition_name,
+                                     i.nutrition_amount, i.nutrition_kcal
+                              FROM intake i JOIN nutrition n ON n.id = i.nutrition_id
+                              WHERE i.timestamp >= ? AND i.timestamp < ? ORDER BY i.timestamp''',
+                           (utc_start, utc_end))
+            intake = cursor.fetchall()
+            cursor.execute('''SELECT si.id, si.timestamp, si.supplement_id, s.supplement_name,
+                                     si.supplement_amount
+                              FROM supplement_intake si
+                              JOIN supplements s ON s.id = si.supplement_id
+                              WHERE si.timestamp >= ? AND si.timestamp < ? ORDER BY si.timestamp''',
+                           (utc_start, utc_end))
+            supplement_intake = cursor.fetchall()
+            cursor.execute('''SELECT id, timestamp, event_name, event_notes FROM event
+                              WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp''',
+                           (utc_start, utc_end))
+            event = cursor.fetchall()
+
+        tz = ZoneInfo(tz_name)
+
+        def local_timestamp(utc_str):
+            local_dt = datetime.strptime(utc_str, '%Y-%m-%d %H:%M:%S').replace(
+                tzinfo=timezone.utc
+            ).astimezone(tz)
+            return local_dt.isoformat(timespec='seconds')
+
+        result = {
+            'glucose': [
+                {'id': row[0], 'timestamp': local_timestamp(row[1]), 'level': row[2]}
+                for row in glucose
+            ],
+            'insulin': [
+                {'id': row[0], 'timestamp': local_timestamp(row[1]), 'level': row[2]}
+                for row in insulin
+            ],
+            'intake': [
+                {'id': row[0], 'timestamp': local_timestamp(row[1]),
+                 'nutrition_id': row[2], 'nutrition_name': row[3],
+                 'nutrition_amount': row[4], 'nutrition_kcal': round(row[5], 1)}
+                for row in intake
+            ],
+            'supplement_intake': [
+                {'id': row[0], 'timestamp': local_timestamp(row[1]),
+                 'supplement_id': row[2], 'supplement_name': row[3],
+                 'supplement_amount': row[4]}
+                for row in supplement_intake
+            ],
+            'event': [
+                {'id': row[0], 'timestamp': local_timestamp(row[1]),
+                 'event_name': row[2], 'event_notes': row[3]}
+                for row in event
+            ],
+        }
+        output_bytes = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        filename = f'glucose_data_{start_date}_to_{end_date}.json'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
         self.send_header('Content-Length', str(len(output_bytes)))
         self.end_headers()

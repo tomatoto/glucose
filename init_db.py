@@ -3,7 +3,7 @@
 import sqlite3
 import os
 
-DB_PATH = 'glucose.db'
+DB_PATH = os.environ.get('DB_PATH', 'glucose.db')
 
 
 def create_schema(conn):

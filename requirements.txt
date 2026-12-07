@@ -1,1 +1,1 @@
-openpyxl>=3.0.0\n
+openpyxl>=3.0.0

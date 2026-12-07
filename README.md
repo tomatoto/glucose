@@ -57,7 +57,7 @@ DEBUG_STATIC=true python3 server.py
 
 ### Requirements
 
-- Python 3.8+
+- Python 3.9+
 - Python dependencies: `pip install -r requirements.txt` (recommend using `venv` for isolation)
 - [terser]
 - [terser](https://terser.org/) — for minifying JavaScript (`npm install -g terser`)
@@ -66,6 +66,26 @@ DEBUG_STATIC=true python3 server.py
 
 ```bash
 python3 test_server.py
+```
+
+### Docker Compose
+
+Docker Compose provides a Python 3.12 environment, so a newly provisioned
+computer does not need a local Python installation.
+
+```bash
+# Build and open the dashboard at http://localhost:9999
+docker compose up --build app
+
+# Run the complete test suite in a disposable container
+docker compose run --rm test
+```
+
+The dashboard database is stored in the `glucose-data` Docker volume and is
+kept when the app container stops. To remove its test data, run:
+
+```bash
+docker compose down --volumes
 ```
 
 ### Frontend Build

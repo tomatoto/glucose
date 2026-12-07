@@ -24,6 +24,24 @@ function initializeApp() {
         const tz = encodeURIComponent(getClientTz());
         window.location.href = `${API_BASE}/export?start_date=${startDate}&end_date=${endDate}&tz=${tz}&format=csv`;
     });
+    const export24hBtn = document.getElementById('export-24h-csv-btn');
+    if (export24hBtn) {
+        export24hBtn.addEventListener('click', () => {
+            const startDate = document.getElementById('chart-start-date').value;
+            const endDate = document.getElementById('chart-end-date').value;
+            const tz = encodeURIComponent(getClientTz());
+            window.location.href = `${API_BASE}/export?start_date=${startDate}&end_date=${endDate}&tz=${tz}&format=csv24`;
+        });
+    }
+    const exportJsonBtn = document.getElementById('export-json-btn');
+    if (exportJsonBtn) {
+        exportJsonBtn.addEventListener('click', () => {
+            const startDate = document.getElementById('chart-start-date').value;
+            const endDate = document.getElementById('chart-end-date').value;
+            const tz = encodeURIComponent(getClientTz());
+            window.location.href = `${API_BASE}/export/json?start_date=${startDate}&end_date=${endDate}&tz=${tz}`;
+        });
+    }
     document.getElementById('update-cv-btn').addEventListener('click', loadCVCharts);
     document.getElementById('update-risk-btn').addEventListener('click', loadRiskMetrics);
     document.getElementById('update-summary-btn').addEventListener('click', loadSummary);

@@ -1,0 +1,25 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:9999:9999" # Localhost only: "127.0.0.1:9999:9999"
+    environment:
+      PORT: "9999"
+      MTLS_ENABLED: "false"
+      DEBUG_STATIC: "true"
+      DB_PATH: /data/glucose.db
+    volumes:
+      - glucose-data:/data
+      - .:/app
+    command: sh -c "python init_db.py && python server.py"
+
+  test:
+    build: .
+    environment:
+      MTLS_ENABLED: "false"
+    command: python test_server.py
+    profiles:
+      - test
+
+volumes:
+  glucose-data:

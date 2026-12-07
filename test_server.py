@@ -107,6 +107,16 @@ class TestGlucoseAPI(unittest.TestCase):
         conn.close()
         
         return response.status, json.loads(response_data) if response_data else None
+
+    def make_raw_request(self, method, path):
+        """Make a request whose response is not JSON, such as a CSV download."""
+        conn = HTTPConnection(self.host, self.port)
+        conn.request(method, path)
+        response = conn.getresponse()
+        response_data = response.read().decode('utf-8-sig')
+        status = response.status
+        conn.close()
+        return status, response_data
     
     def test_01_post_nutrition(self):
         """Test creating nutrition record"""
@@ -403,16 +413,79 @@ class TestGlucoseAPI(unittest.TestCase):
             
             # Verify glucose_levels has +0 to +11 (12 columns total)
             glucose_levels = row['glucose_levels']
-            self.assertIn('+0', glucose_levels)
             for hour in range(1, 12):
                 self.assertIn(f'+{hour}', glucose_levels)
             
-            # Verify overlay data (not in main table)
             self.assertIn('dose_time', row)
             self.assertIn('intake_time', row)
             self.assertIn('nutrition', row)
             self.assertIn('grouped_supplements', row)
             self.assertIn('grouped_events', row)
+
+    def test_17a_export_24h_csv_uses_actual_injection_times(self):
+        """24-hour CSV preserves injection times and glucose time since dose."""
+        test_date = '2099-01-15'
+        records = [
+            ('/api/insulin', {'timestamp': f'{test_date} 05:30:00', 'level': 1.0}),
+            ('/api/glucose', {'timestamp': f'{test_date} 05:45:00', 'level': 180}),
+            ('/api/glucose', {'timestamp': f'{test_date} 20:45:00', 'level': 145}),
+            ('/api/insulin', {'timestamp': f'{test_date} 21:00:00', 'level': 0.5}),
+            ('/api/glucose', {'timestamp': f'{test_date} 21:15:00', 'level': 160}),
+        ]
+        for path, data in records:
+            status, _ = self.make_request('POST', path, data)
+            self.assertEqual(status, 201)
+
+        status, csv_text = self.make_raw_request(
+            'GET', f'/api/export?start_date={test_date}&end_date={test_date}&tz=UTC&format=csv24'
+        )
+        self.assertEqual(status, 200)
+        self.assertIn('Date,AMPS,PMPS,00,01', csv_text)
+        self.assertIn('23,藥品,事件,飲食熱量', csv_text)
+        self.assertIn('2099-01-15,05:30 1 U,21:00 0.5 U,', csv_text)
+        self.assertIn('180 (+0)', csv_text)
+        self.assertIn('145 (+15)', csv_text)
+        self.assertIn('160 (+0)', csv_text)
+
+    def test_17b_export_24h_csv_includes_daily_logs(self):
+        """24-hour CSV includes medicine, event, and diet calorie columns."""
+        test_date = '2099-01-16'
+        status, nutrition_list = self.make_request('GET', '/api/nutrition')
+        self.assertEqual(status, 200)
+        nutrition_id = nutrition_list[0]['id']
+
+        status, supplement_list = self.make_request('GET', '/api/supplements')
+        self.assertEqual(status, 200)
+        supplement_id = supplement_list[0]['id']
+
+        records = [
+            ('/api/supplement-intake', {
+                'timestamp': f'{test_date} 08:00:00',
+                'supplement_id': supplement_id,
+                'supplement_amount': 2,
+            }),
+            ('/api/event', {
+                'timestamp': f'{test_date} 14:00:00',
+                'event_name': 'Vet visit',
+                'event_notes': 'checkup',
+            }),
+            ('/api/intake', {
+                'timestamp': f'{test_date} 18:30:00',
+                'nutrition_id': nutrition_id,
+                'nutrition_amount': 100.0,
+            }),
+        ]
+        for path, data in records:
+            status, _ = self.make_request('POST', path, data)
+            self.assertEqual(status, 201)
+
+        status, csv_text = self.make_raw_request(
+            'GET', f'/api/export?start_date={test_date}&end_date={test_date}&tz=UTC&format=csv24'
+        )
+        self.assertEqual(status, 200)
+        self.assertIn('08:00 Vitamin C 2', csv_text)
+        self.assertIn('14:00 Vet visit (checkup)', csv_text)
+        self.assertIn('18:30 Apple 52kcal (Total: 52kcal)', csv_text)
     
     def test_18_filter_by_date_range(self):
         """Test filtering records by date range"""

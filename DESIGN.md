@@ -284,29 +284,24 @@ CV = (Standard Deviation / Time-Weighted Mean) × 100
 ### Summary Timesheet
 
 **Purpose:** Daily view of glucose patterns, insulin doses, and nutrition intake
-
 **Display:**
 - Table with rows representing 12-hour time windows
 - Windows: ☀️ Day (05:00-16:59) and 🌙 Night (17:00-04:59)
 
-**Columns:**
-- Window indicator (☀️ or 🌙)
 - Date
 - Insulin dosage (sum for window)
 - Glucose levels at hourly intervals (+0 through +11), each representing a 1-hour bucket anchored at window start
 - Total kCal intake
 
 **Glucose Color Coding:**
-
-| Range (mg/dL) | Background | Text |
-|---------------|------------|------|
-| ≥ 500 | Black | White |
-| 400-499 | Red | White |
-| 300-399 | Magenta | White |
-| 200-299 | Light Magenta | Black |
-| 101-199 | Light Green (#98fab2) | Black |
-| 60-100 | Green (#6eb882) | Black |
-| < 60 | Yellow | Red |
+| ------------- | --------------------- | ----- |
+| ≥ 500         | Black                 | White |
+| 400-499       | Red                   | White |
+| 300-399       | Magenta               | White |
+| 200-299       | Light Magenta         | Black |
+| 101-199       | Light Green (#98fab2) | Black |
+| 60-100        | Green (#6eb882)       | Black |
+| < 60          | Yellow                | Red   |
 
 **Detail Overlay:**
 
@@ -595,12 +590,12 @@ For insulin regimens given once every 24 hours (e.g., Toujeo), the traditional A
 
 **Visual States:**
 
-| State | Button | Message | Duration |
-|-------|--------|---------|----------|
-| Idle | "Submit" - Enabled | None | - |
-| Submitting | "Submitting..." - Disabled with spinner | None | Until response |
-| Success | "Submit" - Enabled | ✓ Success message (green) | 5 seconds |
-| Error | "Submit" - Enabled | ✖ Error message (red, shakes) | 8 seconds |
+| State      | Button                                  | Message                       | Duration       |
+| ---------- | --------------------------------------- | ----------------------------- | -------------- |
+| Idle       | "Submit" - Enabled                      | None                          | -              |
+| Submitting | "Submitting..." - Disabled with spinner | None                          | Until response |
+| Success    | "Submit" - Enabled                      | ✓ Success message (green)     | 5 seconds      |
+| Error      | "Submit" - Enabled                      | ✖ Error message (red, shakes) | 8 seconds      |
 
 **Error Message Design:**
 - Icon: ✖ (cross mark)
