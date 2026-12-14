@@ -176,9 +176,11 @@ function renderScheduleChecklist(data, tbody) {
             `;
             row.querySelector('.schedule-edit-intake-btn').addEventListener('click', () => {
                 editIntake(
+                    link.intake_id,
                     link.timestamp,
                     link.nutrition_id,
                     link.nutrition_name,
+                    link.nutrition_amount,
                 );
             });
             row.querySelector('.schedule-unbind-btn').addEventListener('click', () => {

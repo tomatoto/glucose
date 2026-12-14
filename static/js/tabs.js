@@ -45,7 +45,7 @@ function loadTabData(tab) {
             loadSupplementOptions();
             loadIntakeAudit();
             loadSupplementIntakeAudit();
-            autofillPreviousIntake();
+            resetIntakeItems();
             if (typeof loadIntakeWorkflow === 'function') {
                 loadIntakeWorkflow();
             }

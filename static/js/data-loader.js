@@ -142,21 +142,12 @@ async function loadSupplementsList() {
 }
 
 /**
- * Auto-fill intake form from previous time window
+ * Reset intake form to a single empty nutrition/supplement row.
+ * (Previous-window autofill removed: feeding schedules and presets cover this.)
  */
-async function autofillPreviousIntake() {
-    try {
-        const response = await fetch(`${API_BASE}/intake/previous-window?tz=${encodeURIComponent(getClientTz())}`);
-        const data = await response.json();
-        
-        const nutritionData = data.nutrition || [];
-        const supplementData = data.supplements || [];
-        
-        await populatePreviousNutritionItems(nutritionData);
-        await populatePreviousSupplementItems(supplementData);
-    } catch (err) {
-        console.error('Failed to autofill previous intake:', err);
-    }
+async function resetIntakeItems() {
+    await populatePreviousNutritionItems([]);
+    await populatePreviousSupplementItems([]);
 }
 
 /**
