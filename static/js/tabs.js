@@ -20,13 +20,13 @@ function switchTab(targetTab) {
     // Update button states
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-    
+
     document.querySelector(`[data-tab="${targetTab}"]`).classList.add('active');
     document.getElementById(targetTab).classList.add('active');
-    
+
     // Load tab-specific data
     loadTabData(targetTab);
-    
+
     // Auto-fill timestamps after switching
     setTimeout(setCurrentTimestamp, 100);
 }
@@ -36,7 +36,7 @@ function switchTab(targetTab) {
  * @param {string} tab - Tab ID
  */
 function loadTabData(tab) {
-    switch(tab) {
+    switch (tab) {
         case 'dashboard':
             loadDashboard();
             break;
@@ -46,6 +46,9 @@ function loadTabData(tab) {
             loadIntakeAudit();
             loadSupplementIntakeAudit();
             autofillPreviousIntake();
+            if (typeof loadIntakeWorkflow === 'function') {
+                loadIntakeWorkflow();
+            }
             break;
         case 'supplements':
             loadSupplementsList();

@@ -9,13 +9,13 @@ function initializeForms() {
         e.preventDefault();
         const submitBtn = e.target.querySelector('button[type="submit"]');
         setButtonLoading(submitBtn);
-        
+
         const formData = new FormData(e.target);
         const data = {
             timestamp: toDbTimestamp(formData.get('timestamp')),
             level: parseInt(formData.get('level'))
         };
-        
+
         const result = await submitData('/glucose', data);
         resetButton(submitBtn);
         showMessage('glucose-message', result.success, result.message);
@@ -30,13 +30,13 @@ function initializeForms() {
         e.preventDefault();
         const submitBtn = e.target.querySelector('button[type="submit"]');
         setButtonLoading(submitBtn);
-        
+
         const formData = new FormData(e.target);
         const data = {
             timestamp: toDbTimestamp(formData.get('timestamp')),
             level: parseFloat(formData.get('level'))
         };
-        
+
         const result = await submitData('/insulin', data);
         resetButton(submitBtn);
         showMessage('insulin-message', result.success, result.message);
@@ -54,13 +54,13 @@ function initializeForms() {
         e.preventDefault();
         const submitBtn = e.target.querySelector('button[type="submit"]');
         setButtonLoading(submitBtn);
-        
+
         const formData = new FormData(e.target);
         const data = {
             supplement_name: formData.get('supplement_name'),
             default_amount: parseFloat(formData.get('default_amount'))
         };
-        
+
         const result = await submitData('/supplements', data);
         resetButton(submitBtn);
         showMessage('supplements-message', result.success, result.message);
@@ -76,14 +76,14 @@ function initializeForms() {
         e.preventDefault();
         const submitBtn = e.target.querySelector('button[type="submit"]');
         setButtonLoading(submitBtn);
-        
+
         const formData = new FormData(e.target);
         const data = {
             timestamp: toDbTimestamp(formData.get('timestamp')),
             event_name: formData.get('event_name'),
             event_notes: formData.get('event_notes')
         };
-        
+
         const result = await submitData('/event', data);
         resetButton(submitBtn);
         showMessage('event-message', result.success, result.message);
@@ -98,14 +98,14 @@ function initializeForms() {
         e.preventDefault();
         const submitBtn = e.target.querySelector('button[type="submit"]');
         setButtonLoading(submitBtn);
-        
+
         const formData = new FormData(e.target);
         const data = {
             nutrition_name: formData.get('nutrition_name'),
             kcal: parseFloat(formData.get('kcal')),
             weight: parseFloat(formData.get('weight'))
         };
-        
+
         const result = await submitData('/nutrition', data);
         resetButton(submitBtn);
         showMessage('nutrition-message', result.success, result.message);
@@ -124,40 +124,43 @@ async function handleIntakeSubmit(e) {
     e.preventDefault();
     const submitBtn = e.target.querySelector('button[type="submit"]');
     setButtonLoading(submitBtn);
-    
+
     const formData = new FormData(e.target);
     const timestamp = toDbTimestamp(formData.get('timestamp'));
-    
+
     // Check if we're in edit mode
     if (window.currentEditingIntakeId) {
         // Edit mode - single nutrition item
         const nutritionId = formData.get('nutrition_id[]');
         const nutritionAmount = formData.get('nutrition_amount[]');
-        
+
         if (!nutritionId) {
             resetButton(submitBtn);
             showMessage('intake-message', false, 'Please select a nutrition item');
             return;
         }
-        
+
         const data = {
             timestamp: timestamp,
             nutrition_id: parseInt(nutritionId),
             nutrition_amount: parseFloat(nutritionAmount)
         };
-        
+
         try {
             const response = await fetch(`${API_BASE}/intake/${window.currentEditingIntakeId}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(data)
             });
-            
+
             resetButton(submitBtn);
             if (response.ok) {
                 showMessage('intake-message', true, 'Record updated successfully!');
                 cancelIntakeEdit();
                 loadIntakeAudit();
+                if (typeof loadFeedingSchedules === 'function') {
+                    loadFeedingSchedules();
+                }
             } else {
                 const error = await response.json();
                 showMessage('intake-message', false, error.error || 'Update failed');
@@ -168,7 +171,7 @@ async function handleIntakeSubmit(e) {
         }
         return;
     }
-    
+
     // Create mode - multiple items
     const nutritionIds = formData.getAll('nutrition_id[]');
     const nutritionAmounts = formData.getAll('nutrition_amount[]');
@@ -182,10 +185,10 @@ async function handleIntakeSubmit(e) {
         showMessage('intake-message', false, 'Please add at least one nutrition or supplement item');
         return;
     }
-    
+
     let allSuccess = true;
     let messages = [];
-    
+
     // Submit nutrition items
     for (let i = 0; i < nutritionIds.length; i++) {
         if (nutritionIds[i]) {
@@ -194,7 +197,7 @@ async function handleIntakeSubmit(e) {
                 nutrition_id: parseInt(nutritionIds[i]),
                 nutrition_amount: parseFloat(nutritionAmounts[i])
             };
-            
+
             const result = await submitData('/intake', data);
             if (!result.success) {
                 allSuccess = false;
@@ -202,7 +205,7 @@ async function handleIntakeSubmit(e) {
             }
         }
     }
-    
+
     // Submit supplement items
     for (let i = 0; i < supplementIds.length; i++) {
         if (supplementIds[i]) {
@@ -211,7 +214,7 @@ async function handleIntakeSubmit(e) {
                 supplement_id: parseInt(supplementIds[i]),
                 supplement_amount: parseFloat(supplementAmounts[i])
             };
-            
+
             const result = await submitData('/supplement-intake', data);
             if (!result.success) {
                 allSuccess = false;
@@ -219,7 +222,7 @@ async function handleIntakeSubmit(e) {
             }
         }
     }
-    
+
     resetButton(submitBtn);
     if (allSuccess) {
         const totalItems = filledNutrition + filledSupplements;
@@ -227,6 +230,9 @@ async function handleIntakeSubmit(e) {
         resetIntakeForm();
         loadIntakeAudit();
         loadSupplementIntakeAudit();
+        if (typeof loadFeedingSchedules === 'function') {
+            loadFeedingSchedules();
+        }
     } else {
         showMessage('intake-message', false, 'Some items failed: ' + messages.join(', '));
     }
@@ -237,7 +243,7 @@ async function handleIntakeSubmit(e) {
  */
 function resetIntakeForm() {
     document.getElementById('intakeForm').reset();
-    
+
     // Reset nutrition items
     const nutritionContainer = document.getElementById('nutrition-items-container');
     nutritionContainer.innerHTML = `
@@ -252,7 +258,7 @@ function resetIntakeForm() {
             <button type="button" class="remove-nutrition-btn" style="display:none;">Remove</button>
         </div>
     `;
-    
+
     // Reset supplement items
     const supplementContainer = document.getElementById('supplement-items-container');
     supplementContainer.innerHTML = `
@@ -267,28 +273,28 @@ function resetIntakeForm() {
             <button type="button" class="remove-supplement-btn">Remove</button>
         </div>
     `;
-    
+
     nutritionItemCount = 1;
     supplementItemCount = 1;
-    
+
     // Ensure add buttons are visible
     document.getElementById('add-nutrition-btn').style.display = 'inline-block';
     document.getElementById('add-supplement-btn').style.display = 'inline-block';
-    
+
     // Reset submit button text
     const submitBtn = document.querySelector('#intakeForm button[type="submit"]');
     submitBtn.textContent = 'Submit All';
     submitBtn.classList.remove('update-mode');
-    
+
     // Remove cancel button if exists
     const cancelBtn = document.getElementById('cancel-edit-btn');
     if (cancelBtn) {
         cancelBtn.remove();
     }
-    
+
     // Clear edit mode
     window.currentEditingIntakeId = null;
-    
+
     loadNutritionOptions();
     loadSupplementOptions();
 }

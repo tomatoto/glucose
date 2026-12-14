@@ -6,18 +6,18 @@
 async function loadGlucoseAudit() {
     const startDate = document.getElementById('glucose-start-filter').value;
     const endDate = document.getElementById('glucose-end-filter').value;
-    
+
     let url = `${API_BASE}/glucose?tz=${encodeURIComponent(getClientTz())}`;
     if (startDate && endDate) {
         url += `&start_date=${startDate}&end_date=${endDate}`;
     }
-    
+
     const response = await fetch(url);
     const data = await response.json();
-    
+
     const tbody = document.getElementById('glucose-audit-body');
     tbody.innerHTML = '';
-    
+
     data.forEach(record => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -46,7 +46,7 @@ async function loadGlucoseAudit() {
 async function editGlucose(id, timestamp, level) {
     const newTimestamp = prompt('Enter new timestamp (local time, YYYY-MM-DDTHH:MM):', toInputTimestamp(timestamp));
     const newLevel = prompt('Enter new glucose level:', level);
-    
+
     if (newTimestamp && newLevel) {
         const response = await fetch(`${API_BASE}/glucose/${id}`, {
             method: 'PUT',
@@ -56,7 +56,7 @@ async function editGlucose(id, timestamp, level) {
                 level: parseInt(newLevel)
             })
         });
-        
+
         if (response.ok) {
             alert('Record updated successfully!');
             loadGlucoseAudit();
@@ -74,7 +74,7 @@ async function deleteGlucose(id) {
         const response = await fetch(`${API_BASE}/glucose/${id}`, {
             method: 'DELETE'
         });
-        
+
         if (response.ok) {
             alert('Record deleted successfully!');
             loadGlucoseAudit();
@@ -90,18 +90,18 @@ async function deleteGlucose(id) {
 async function loadInsulinAudit() {
     const startDate = document.getElementById('insulin-start-filter').value;
     const endDate = document.getElementById('insulin-end-filter').value;
-    
+
     let url = `${API_BASE}/insulin?tz=${encodeURIComponent(getClientTz())}`;
     if (startDate && endDate) {
         url += `&start_date=${startDate}&end_date=${endDate}`;
     }
-    
+
     const response = await fetch(url);
     const data = await response.json();
-    
+
     const tbody = document.getElementById('insulin-audit-body');
     tbody.innerHTML = '';
-    
+
     data.forEach(record => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -130,7 +130,7 @@ async function loadInsulinAudit() {
 async function editInsulin(id, timestamp, level) {
     const newTimestamp = prompt('Enter new timestamp (local time, YYYY-MM-DDTHH:MM):', toInputTimestamp(timestamp));
     const newLevel = prompt('Enter new insulin level:', level);
-    
+
     if (newTimestamp && newLevel) {
         const response = await fetch(`${API_BASE}/insulin/${id}`, {
             method: 'PUT',
@@ -140,7 +140,7 @@ async function editInsulin(id, timestamp, level) {
                 level: parseFloat(newLevel)
             })
         });
-        
+
         if (response.ok) {
             alert('Record updated successfully!');
             loadInsulinAudit();
@@ -158,7 +158,7 @@ async function deleteInsulin(id) {
         const response = await fetch(`${API_BASE}/insulin/${id}`, {
             method: 'DELETE'
         });
-        
+
         if (response.ok) {
             alert('Record deleted successfully!');
             loadInsulinAudit();
@@ -174,18 +174,18 @@ async function deleteInsulin(id) {
 async function loadIntakeAudit() {
     const startDate = document.getElementById('intake-start-filter').value;
     const endDate = document.getElementById('intake-end-filter').value;
-    
+
     let url = `${API_BASE}/intake?tz=${encodeURIComponent(getClientTz())}`;
     if (startDate && endDate) {
         url += `&start_date=${startDate}&end_date=${endDate}`;
     }
-    
+
     const response = await fetch(url);
     const data = await response.json();
-    
+
     const tbody = document.getElementById('intake-audit-body');
     tbody.innerHTML = '';
-    
+
     data.forEach(record => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -224,7 +224,7 @@ async function loadIntakeAudit() {
 async function editIntake(id, timestamp, nutritionId, nutritionName, nutritionAmount) {
     // Store the record ID being edited
     window.currentEditingIntakeId = id;
-    
+
     // Clear and set up form for single item edit
     const nutritionContainer = document.getElementById('nutrition-items-container');
     nutritionContainer.innerHTML = `
@@ -239,33 +239,33 @@ async function editIntake(id, timestamp, nutritionId, nutritionName, nutritionAm
             <button type="button" class="remove-nutrition-btn" style="display:none;">Remove</button>
         </div>
     `;
-    
+
     // Clear supplements section for edit mode
     const supplementContainer = document.getElementById('supplement-items-container');
     supplementContainer.innerHTML = '';
-    
+
     // Hide add buttons during edit
     document.getElementById('add-nutrition-btn').style.display = 'none';
     document.getElementById('add-supplement-btn').style.display = 'none';
-    
+
     // Load nutrition options and set selected value
     await loadNutritionOptions();
     const nutritionSelect = document.querySelector('.nutrition-select');
     nutritionSelect.value = nutritionId;
-    
+
     // Set timestamp
     const timestampInput = document.getElementById('intake-timestamp');
     timestampInput.value = toInputTimestamp(timestamp);
-    
+
     // Set amount
     const amountInput = document.querySelector('input[name="nutrition_amount[]"]');
     amountInput.value = nutritionAmount;
-    
+
     // Change submit button to Update
     const submitBtn = document.querySelector('#intakeForm button[type="submit"]');
     submitBtn.textContent = 'Update';
     submitBtn.classList.add('update-mode');
-    
+
     // Add cancel button if not exists
     if (!document.getElementById('cancel-edit-btn')) {
         const cancelBtn = document.createElement('button');
@@ -276,7 +276,7 @@ async function editIntake(id, timestamp, nutritionId, nutritionName, nutritionAm
         cancelBtn.addEventListener('click', cancelIntakeEdit);
         submitBtn.parentNode.insertBefore(cancelBtn, submitBtn.nextSibling);
     }
-    
+
     // Scroll to form
     document.getElementById('intake').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -287,16 +287,16 @@ async function editIntake(id, timestamp, nutritionId, nutritionName, nutritionAm
 function cancelIntakeEdit() {
     window.currentEditingIntakeId = null;
     resetIntakeForm();
-    
+
     // Show add buttons
     document.getElementById('add-nutrition-btn').style.display = 'inline-block';
     document.getElementById('add-supplement-btn').style.display = 'inline-block';
-    
+
     // Change button back to Submit
     const submitBtn = document.querySelector('#intakeForm button[type="submit"]');
     submitBtn.textContent = 'Submit All';
     submitBtn.classList.remove('update-mode');
-    
+
     // Remove cancel button
     const cancelBtn = document.getElementById('cancel-edit-btn');
     if (cancelBtn) {
@@ -312,10 +312,13 @@ async function deleteIntake(id) {
         const response = await fetch(`${API_BASE}/intake/${id}`, {
             method: 'DELETE'
         });
-        
+
         if (response.ok) {
             alert('Record deleted successfully!');
             loadIntakeAudit();
+            if (typeof loadFeedingSchedules === 'function') {
+                loadFeedingSchedules();
+            }
         } else {
             alert('Failed to delete record');
         }
@@ -328,18 +331,18 @@ async function deleteIntake(id) {
 async function loadSupplementIntakeAudit() {
     const startDate = document.getElementById('supplement-intake-start-filter').value;
     const endDate = document.getElementById('supplement-intake-end-filter').value;
-    
+
     let url = `${API_BASE}/supplement-intake?tz=${encodeURIComponent(getClientTz())}`;
     if (startDate && endDate) {
         url += `&start_date=${startDate}&end_date=${endDate}`;
     }
-    
+
     const response = await fetch(url);
     const data = await response.json();
-    
+
     const tbody = document.getElementById('supplement-intake-audit-body');
     tbody.innerHTML = '';
-    
+
     data.forEach(record => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -397,7 +400,7 @@ async function deleteSupplementIntake(id) {
         const response = await fetch(`${API_BASE}/supplement-intake/${id}`, {
             method: 'DELETE'
         });
-        
+
         if (response.ok) {
             alert('Record deleted successfully!');
             loadSupplementIntakeAudit();
@@ -413,18 +416,18 @@ async function deleteSupplementIntake(id) {
 async function loadEventAudit() {
     const startDate = document.getElementById('event-start-filter').value;
     const endDate = document.getElementById('event-end-filter').value;
-    
+
     let url = `${API_BASE}/event?tz=${encodeURIComponent(getClientTz())}`;
     if (startDate && endDate) {
         url += `&start_date=${startDate}&end_date=${endDate}`;
     }
-    
+
     const response = await fetch(url);
     const data = await response.json();
-    
+
     const tbody = document.getElementById('event-audit-body');
     tbody.innerHTML = '';
-    
+
     data.forEach(record => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -484,7 +487,7 @@ async function deleteEvent(id) {
         const response = await fetch(`${API_BASE}/event/${id}`, {
             method: 'DELETE'
         });
-        
+
         if (response.ok) {
             alert('Record deleted successfully!');
             loadEventAudit();
@@ -500,10 +503,10 @@ async function deleteEvent(id) {
 async function loadNutritionAudit() {
     const response = await fetch(`${API_BASE}/nutrition`);
     const data = await response.json();
-    
+
     const tbody = document.getElementById('nutrition-audit-body');
     tbody.innerHTML = '';
-    
+
     data.forEach(record => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -566,7 +569,7 @@ async function deleteNutritionItem(id) {
         const response = await fetch(`${API_BASE}/nutrition/${id}`, {
             method: 'DELETE'
         });
-        
+
         if (response.ok) {
             alert('Record deleted successfully!');
             loadNutritionAudit();
@@ -611,12 +614,12 @@ async function deleteSupplement(id) {
     if (!confirm('Are you sure you want to delete this supplement?')) {
         return;
     }
-    
+
     try {
         const response = await fetch(`${API_BASE}/supplements/${id}`, {
             method: 'DELETE'
         });
-        
+
         if (response.ok) {
             loadSupplementsList();
         } else {

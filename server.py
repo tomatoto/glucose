@@ -20,6 +20,7 @@ import ssl
 from collections import defaultdict
 import csv
 import io
+from init_db import ensure_ui_tables
 
 PORT = int(os.environ.get('PORT', '8443'))  # Default HTTPS port for mTLS
 DB_PATH = os.environ.get('DB_PATH', 'glucose.db')
@@ -87,7 +88,9 @@ class ConnectionPool:
             self._pool.put(self._new_connection())
 
     def _new_connection(self):
-        return sqlite3.connect(self._db_path, timeout=self._timeout, check_same_thread=False)
+        conn = sqlite3.connect(self._db_path, timeout=self._timeout, check_same_thread=False)
+        conn.execute('PRAGMA foreign_keys = ON')
+        return conn
 
     @contextmanager
     def connection(self):
@@ -1135,6 +1138,270 @@ class DataAccess:
             rows = execute_query(query, (cutoff,))
         return rows
 
+    @staticmethod
+    def _validate_time_of_day(time_str):
+        try:
+            datetime.strptime(time_str, '%H:%M')
+        except (TypeError, ValueError):
+            raise ValueError("Invalid time_of_day format, expected HH:MM")
+
+    @staticmethod
+    def get_feeding_schedules_for_date(schedule_date, tz_name='UTC'):
+        datetime.strptime(schedule_date, '%Y-%m-%d')
+        utc_start, utc_end = to_utc_range(schedule_date, tz_name)
+
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''SELECT s.id, s.label, s.time_of_day, s.nutrition_id,
+                                     n.nutrition_name, s.nutrition_amount, s.enabled
+                              FROM ui_feeding_schedules s
+                              JOIN nutrition n ON s.nutrition_id = n.id
+                              ORDER BY s.time_of_day, s.id''')
+            schedule_rows = cursor.fetchall()
+
+            cursor.execute('''SELECT l.id, l.schedule_id, l.intake_id,
+                                     i.timestamp, i.nutrition_id, n.nutrition_name,
+                                     i.nutrition_amount, i.nutrition_kcal
+                              FROM ui_feeding_schedule_links l
+                              JOIN intake i ON l.intake_id = i.id
+                              JOIN nutrition n ON i.nutrition_id = n.id
+                              WHERE l.schedule_date = ?''', (schedule_date,))
+            links_by_schedule = {}
+            for row in cursor.fetchall():
+                links_by_schedule[row[1]] = {
+                    'link_id': row[0],
+                    'intake_id': row[2],
+                    'timestamp': row[3],
+                    'nutrition_id': row[4],
+                    'nutrition_name': row[5],
+                    'nutrition_amount': row[6],
+                    'nutrition_kcal': row[7],
+                }
+
+            cursor.execute('''SELECT i.id, i.timestamp, i.nutrition_id, n.nutrition_name,
+                                     i.nutrition_amount, i.nutrition_kcal
+                              FROM intake i
+                              JOIN nutrition n ON i.nutrition_id = n.id
+                              LEFT JOIN ui_feeding_schedule_links l ON i.id = l.intake_id
+                              WHERE i.timestamp >= ? AND i.timestamp < ?
+                                AND l.id IS NULL
+                              ORDER BY i.timestamp''', (utc_start, utc_end))
+            unlinked_intakes = [
+                {
+                    'id': row[0],
+                    'timestamp': row[1],
+                    'nutrition_id': row[2],
+                    'nutrition_name': row[3],
+                    'nutrition_amount': row[4],
+                    'nutrition_kcal': row[5],
+                }
+                for row in cursor.fetchall()
+            ]
+
+        schedules = []
+        for row in schedule_rows:
+            schedules.append({
+                'id': row[0],
+                'label': row[1] or '',
+                'time_of_day': row[2],
+                'nutrition_id': row[3],
+                'nutrition_name': row[4],
+                'nutrition_amount': row[5],
+                'enabled': bool(row[6]),
+                'link': links_by_schedule.get(row[0]),
+            })
+
+        return {
+            'date': schedule_date,
+            'schedules': schedules,
+            'unlinked_intakes': unlinked_intakes,
+        }
+
+    @staticmethod
+    def create_feeding_schedule(label, time_of_day, nutrition_id, nutrition_amount, enabled=True):
+        DataAccess._validate_time_of_day(time_of_day)
+        amount = float(nutrition_amount)
+        if amount <= 0:
+            raise ValueError('nutrition_amount must be positive')
+
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT id FROM nutrition WHERE id = ?', (nutrition_id,))
+            if not cursor.fetchone():
+                raise ValueError('Nutrition not found')
+            cursor.execute('''INSERT INTO ui_feeding_schedules
+                              (label, time_of_day, nutrition_id, nutrition_amount, enabled)
+                              VALUES (?, ?, ?, ?, ?)''',
+                           ((label or '').strip(), time_of_day, nutrition_id, amount, 1 if enabled else 0))
+            schedule_id = cursor.lastrowid
+            conn.commit()
+        return schedule_id
+
+    @staticmethod
+    def update_feeding_schedule(schedule_id, label, time_of_day, nutrition_id, nutrition_amount, enabled=True):
+        DataAccess._validate_time_of_day(time_of_day)
+        amount = float(nutrition_amount)
+        if amount <= 0:
+            raise ValueError('nutrition_amount must be positive')
+
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT id FROM nutrition WHERE id = ?', (nutrition_id,))
+            if not cursor.fetchone():
+                raise ValueError('Nutrition not found')
+            cursor.execute('''UPDATE ui_feeding_schedules
+                              SET label = ?, time_of_day = ?, nutrition_id = ?,
+                                  nutrition_amount = ?, enabled = ?
+                              WHERE id = ?''',
+                           ((label or '').strip(), time_of_day, nutrition_id, amount,
+                            1 if enabled else 0, schedule_id))
+            if cursor.rowcount == 0:
+                raise ValueError('Feeding schedule not found')
+            conn.commit()
+
+    @staticmethod
+    def batch_log_feeding_schedules(schedule_date, tz_name, items):
+        datetime.strptime(schedule_date, '%Y-%m-%d')
+        tz = ZoneInfo(tz_name)
+        if not isinstance(items, list) or not items:
+            raise ValueError('items must be a non-empty list')
+
+        created = 0
+        skipped = 0
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            for item in items:
+                schedule_id = int(item['schedule_id'])
+                time_of_day = item['time_of_day']
+                nutrition_id = int(item['nutrition_id'])
+                amount = float(item['nutrition_amount'])
+                DataAccess._validate_time_of_day(time_of_day)
+                if amount <= 0:
+                    raise ValueError('nutrition_amount must be positive')
+
+                cursor.execute('SELECT id FROM ui_feeding_schedules WHERE id = ?', (schedule_id,))
+                if not cursor.fetchone():
+                    raise ValueError(f'Feeding schedule {schedule_id} not found')
+
+                cursor.execute('''SELECT id FROM ui_feeding_schedule_links
+                                  WHERE schedule_date = ? AND schedule_id = ?''',
+                               (schedule_date, schedule_id))
+                if cursor.fetchone():
+                    skipped += 1
+                    continue
+
+                cursor.execute('SELECT kcal_per_gram FROM nutrition WHERE id = ?', (nutrition_id,))
+                kcal_row = cursor.fetchone()
+                if not kcal_row:
+                    raise ValueError(f'Nutrition {nutrition_id} not found')
+
+                local_dt = datetime.strptime(f'{schedule_date} {time_of_day}', '%Y-%m-%d %H:%M').replace(tzinfo=tz)
+                utc_ts = local_dt.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+                nutrition_kcal = amount * kcal_row[0]
+
+                cursor.execute('''INSERT INTO intake
+                                  (nutrition_id, timestamp, nutrition_amount, nutrition_kcal)
+                                  VALUES (?, ?, ?, ?)''',
+                               (nutrition_id, utc_ts, amount, nutrition_kcal))
+                intake_id = cursor.lastrowid
+                cursor.execute('''INSERT INTO ui_feeding_schedule_links
+                                  (schedule_date, schedule_id, intake_id)
+                                  VALUES (?, ?, ?)''',
+                               (schedule_date, schedule_id, intake_id))
+                created += 1
+            conn.commit()
+        return {'created': created, 'skipped': skipped}
+
+    @staticmethod
+    def link_feeding_schedule(schedule_date, schedule_id, intake_id):
+        datetime.strptime(schedule_date, '%Y-%m-%d')
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT id FROM ui_feeding_schedules WHERE id = ?', (schedule_id,))
+            if not cursor.fetchone():
+                raise ValueError('Feeding schedule not found')
+            cursor.execute('SELECT id FROM intake WHERE id = ?', (intake_id,))
+            if not cursor.fetchone():
+                raise ValueError('Intake record not found')
+            try:
+                cursor.execute('''INSERT INTO ui_feeding_schedule_links
+                                  (schedule_date, schedule_id, intake_id)
+                                  VALUES (?, ?, ?)''',
+                               (schedule_date, schedule_id, intake_id))
+                link_id = cursor.lastrowid
+                conn.commit()
+            except sqlite3.IntegrityError:
+                raise ValueError('Schedule or intake record is already linked')
+        return link_id
+
+    @staticmethod
+    def get_intake_presets():
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT id, name, default_time FROM ui_intake_presets ORDER BY id')
+            preset_rows = cursor.fetchall()
+            cursor.execute('''SELECT pi.id, pi.preset_id, pi.item_type, pi.item_id, pi.amount,
+                                     CASE WHEN pi.item_type = 'nutrition' THEN n.nutrition_name
+                                          ELSE s.supplement_name END AS item_name
+                              FROM ui_intake_preset_items pi
+                              LEFT JOIN nutrition n ON pi.item_type = 'nutrition' AND pi.item_id = n.id
+                              LEFT JOIN supplements s ON pi.item_type = 'supplement' AND pi.item_id = s.id
+                              ORDER BY pi.id''')
+            items_by_preset = defaultdict(list)
+            for row in cursor.fetchall():
+                if row[5] is None:
+                    continue
+                items_by_preset[row[1]].append({
+                    'id': row[0],
+                    'item_type': row[2],
+                    'item_id': row[3],
+                    'amount': row[4],
+                    'item_name': row[5],
+                })
+        return [
+            {
+                'id': row[0],
+                'name': row[1],
+                'default_time': row[2] or '',
+                'items': items_by_preset.get(row[0], []),
+            }
+            for row in preset_rows
+        ]
+
+    @staticmethod
+    def create_intake_preset(name, default_time, items):
+        clean_name = (name or '').strip()
+        if not clean_name:
+            raise ValueError('Preset name is required')
+        if default_time:
+            DataAccess._validate_time_of_day(default_time)
+        if not isinstance(items, list) or not items:
+            raise ValueError('Preset must contain at least one item')
+
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('INSERT INTO ui_intake_presets (name, default_time) VALUES (?, ?)',
+                           (clean_name, default_time or None))
+            preset_id = cursor.lastrowid
+            for item in items:
+                item_type = item.get('item_type')
+                item_id = int(item.get('item_id'))
+                amount = float(item.get('amount'))
+                if item_type not in ('nutrition', 'supplement'):
+                    raise ValueError('Invalid item_type')
+                if amount <= 0:
+                    raise ValueError('Item amount must be positive')
+                table = 'nutrition' if item_type == 'nutrition' else 'supplements'
+                cursor.execute(f'SELECT id FROM {table} WHERE id = ?', (item_id,))
+                if not cursor.fetchone():
+                    raise ValueError(f'{item_type} {item_id} not found')
+                cursor.execute('''INSERT INTO ui_intake_preset_items
+                                  (preset_id, item_type, item_id, amount)
+                                  VALUES (?, ?, ?, ?)''',
+                               (preset_id, item_type, item_id, amount))
+            conn.commit()
+        return preset_id
+
 
 # ============================================================================
 # HTTP Request Handler
@@ -1235,6 +1502,8 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
                 '/api/dashboard/prediction': lambda: self.handle_get_prediction(query_params),
                 '/api/export': lambda: self.handle_get_export(query_params),
                 '/api/export/json': lambda: self.handle_get_json_export(query_params),
+                '/api/feeding-schedules': lambda: self.handle_get_feeding_schedules(query_params),
+                '/api/intake-presets': lambda: self._send_json(DataAccess.get_intake_presets()),
             }
 
             if path in route_handlers:
@@ -1285,6 +1554,30 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
             elif self.path == '/api/nutrition':
                 DataAccess.create_nutrition(data['nutrition_name'], data['kcal'], data['weight'])
                 self._send_json({'success': True}, 201)
+            elif self.path == '/api/feeding-schedules':
+                schedule_id = DataAccess.create_feeding_schedule(
+                    data.get('label', ''), data['time_of_day'],
+                    data['nutrition_id'], data['nutrition_amount'],
+                    data.get('enabled', True)
+                )
+                self._send_json({'success': True, 'id': schedule_id}, 201)
+            elif self.path == '/api/feeding-schedules/batch-log':
+                tz_name = data.get('tz') or 'UTC'
+                ZoneInfo(tz_name)
+                result = DataAccess.batch_log_feeding_schedules(
+                    data['date'], tz_name, data['items']
+                )
+                self._send_json({'success': True, **result}, 201)
+            elif self.path == '/api/feeding-schedules/link':
+                link_id = DataAccess.link_feeding_schedule(
+                    data['date'], int(data['schedule_id']), int(data['intake_id'])
+                )
+                self._send_json({'success': True, 'id': link_id}, 201)
+            elif self.path == '/api/intake-presets':
+                preset_id = DataAccess.create_intake_preset(
+                    data['name'], data.get('default_time', ''), data['items']
+                )
+                self._send_json({'success': True, 'id': preset_id}, 201)
             else:
                 self._send_error_json('Not found', 404)
         except ValueError as e:
@@ -1329,6 +1622,12 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
             elif '/api/nutrition/' in self.path:
                 DataAccess.update_nutrition(record_id, data['nutrition_name'],
                                            data['kcal'], data['weight'])
+            elif '/api/feeding-schedules/' in self.path:
+                DataAccess.update_feeding_schedule(
+                    record_id, data.get('label', ''), data['time_of_day'],
+                    data['nutrition_id'], data['nutrition_amount'],
+                    data.get('enabled', True)
+                )
             else:
                 self._send_error_json('Not found', 404)
                 return
@@ -1351,6 +1650,9 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
                 '/api/supplement-intake/': 'supplement_intake',
                 '/api/event/': 'event',
                 '/api/nutrition/': 'nutrition',
+                '/api/feeding-schedules/link/': 'ui_feeding_schedule_links',
+                '/api/feeding-schedules/': 'ui_feeding_schedules',
+                '/api/intake-presets/': 'ui_intake_presets',
             }
 
             table = None
@@ -1639,6 +1941,17 @@ class GlucoseHandler(http.server.SimpleHTTPRequestHandler):
             }, status=500)
 
 
+
+    def handle_get_feeding_schedules(self, query_params):
+        """Handle GET /api/feeding-schedules - Return schedules, links, and unlinked intakes for a local date."""
+        try:
+            tz_name = parse_tz(query_params, required=False)
+            today = today_in_tz(tz_name)
+            schedule_date = query_params.get('date', [today.strftime('%Y-%m-%d')])[0]
+            result = DataAccess.get_feeding_schedules_for_date(schedule_date, tz_name)
+            self._send_json(result)
+        except ValueError as e:
+            self._send_error_json(str(e), 400)
 
     def handle_get_export(self, query_params):
         export_format = query_params.get('format', ['xlsx'])[0]
@@ -2162,9 +2475,10 @@ def main():
     global _db_pool
     _db_pool = ConnectionPool(DB_PATH, size=DB_POOL_SIZE)
 
-    # Set WAL mode once at startup (it persists in the DB file)
+    # Set WAL mode and ensure UI helper tables exist at startup
     with get_db_connection() as conn:
         conn.execute('PRAGMA journal_mode=WAL')
+        ensure_ui_tables(conn)
 
     GlucoseServer.allow_reuse_address = True
     GlucoseServer.daemon_threads = True

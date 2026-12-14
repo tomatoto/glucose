@@ -91,7 +91,62 @@ def create_schema(conn):
     )
     ''')
     cursor.execute('CREATE INDEX idx_event_timestamp ON event(timestamp)')
-    
+
+    ensure_ui_tables(conn)
+
+
+def ensure_ui_tables(conn):
+    """Create UI helper tables if they do not already exist."""
+    cursor = conn.cursor()
+
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS ui_feeding_schedules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        label TEXT DEFAULT '',
+        time_of_day TEXT NOT NULL,
+        nutrition_id INTEGER NOT NULL REFERENCES nutrition(id),
+        nutrition_amount REAL NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1
+    )
+    ''')
+
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS ui_feeding_schedule_links (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        schedule_date TEXT NOT NULL,
+        schedule_id INTEGER NOT NULL REFERENCES ui_feeding_schedules(id) ON DELETE CASCADE,
+        intake_id INTEGER NOT NULL REFERENCES intake(id) ON DELETE CASCADE,
+        UNIQUE(schedule_date, schedule_id),
+        UNIQUE(intake_id)
+    )
+    ''')
+    cursor.execute('''
+    CREATE INDEX IF NOT EXISTS idx_ui_feeding_schedule_links_date
+    ON ui_feeding_schedule_links(schedule_date)
+    ''')
+
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS ui_intake_presets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        default_time TEXT
+    )
+    ''')
+
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS ui_intake_preset_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        preset_id INTEGER NOT NULL REFERENCES ui_intake_presets(id) ON DELETE CASCADE,
+        item_type TEXT NOT NULL CHECK(item_type IN ('nutrition', 'supplement')),
+        item_id INTEGER NOT NULL,
+        amount REAL NOT NULL
+    )
+    ''')
+    cursor.execute('''
+    CREATE INDEX IF NOT EXISTS idx_ui_intake_preset_items_preset_id
+    ON ui_intake_preset_items(preset_id)
+    ''')
+
     conn.commit()
 
 

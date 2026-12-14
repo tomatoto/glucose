@@ -252,7 +252,75 @@
 
         <!-- Intake Input Tab -->
         <div id="intake" class="tab-content">
-            <h2>Intake Input</h2>
+            <div class="schedule-header">
+                <h2>Daily Feeding Schedule</h2>
+                <button type="button" id="toggle-schedule-manage-btn" class="secondary-btn">⚙️ Schedule Settings</button>
+            </div>
+            <div class="schedule-toolbar">
+                <label>Date: <input type="date" id="schedule-date"></label>
+            </div>
+            <div id="schedule-message" class="message"></div>
+
+            <div id="schedule-manage-panel" class="schedule-manage-panel" style="display: none;">
+                <h3>Manage Feeding Schedules</h3>
+                <form id="schedule-form" class="schedule-form">
+                    <input type="hidden" id="schedule-edit-id">
+                    <label>Label: <input type="text" id="schedule-label-input" placeholder="e.g. Auto 1"></label>
+                    <label>Time: <input type="time" id="schedule-time-input" required></label>
+                    <label>Nutrition:
+                        <select id="schedule-nutrition-select" required>
+                            <option value="">Select nutrition...</option>
+                        </select>
+                    </label>
+                    <label>Amount (g): <input type="number" id="schedule-amount-input" required min="0.1" step="0.1"></label>
+                    <label class="inline-checkbox"><input type="checkbox" id="schedule-enabled-input" checked> Enabled</label>
+                    <button type="submit" id="schedule-save-btn">Add Schedule</button>
+                    <button type="button" id="schedule-cancel-edit-btn" class="secondary-btn" style="display: none;">Cancel</button>
+                </form>
+                <div class="table-wrapper">
+                    <table class="audit-table">
+                        <thead>
+                            <tr>
+                                <th>Label</th>
+                                <th>Time</th>
+                                <th>Nutrition</th>
+                                <th>Amount</th>
+                                <th>Status</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="schedule-manage-body"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="table-wrapper">
+                <table class="audit-table">
+                    <thead>
+                        <tr>
+                            <th><input type="checkbox" id="schedule-select-all" title="Select all pending"></th>
+                            <th>Label</th>
+                            <th>Time</th>
+                            <th>Nutrition &amp; Amount</th>
+                            <th>Today's Status</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="schedule-checklist-body"></tbody>
+                </table>
+            </div>
+            <div class="schedule-footer">
+                <button type="button" id="batch-log-schedules-btn">Submit Selected (0)</button>
+            </div>
+
+            <h2 style="margin-top: 30px;">Intake Input</h2>
+            <div class="presets-section">
+                <div class="presets-header">
+                    <strong>Quick Presets:</strong>
+                    <button type="button" id="save-intake-preset-btn" class="secondary-btn">+ Save as Preset</button>
+                </div>
+                <div id="intake-presets-bar" class="presets-bar"></div>
+            </div>
             <form id="intakeForm">
                 <label>Timestamp: <input type="datetime-local" name="timestamp" id="intake-timestamp" required> <button type="button" id="reset-intake-ts-btn">Reset to Now</button></label>
 
@@ -424,6 +492,7 @@
     <script src="js/dynamic-items.js"></script>
     <script src="js/forms.js"></script>
     <script src="js/audit.js"></script>
+    <script src="js/intake-workflow.js"></script>
     <script src="js/main.js"></script>
 </body>
 </html>

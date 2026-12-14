@@ -759,6 +759,155 @@ class TestGlucoseAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(response.get('success'))
 
+    def test_33_feeding_schedules_and_batch_log(self):
+        """Feeding schedules support CRUD, batch logging, and duplicate skipping."""
+        status, nutrition_list = self.make_request('GET', '/api/nutrition')
+        self.assertEqual(status, 200)
+        nutrition_id = nutrition_list[0]['id']
+
+        status, created = self.make_request('POST', '/api/feeding-schedules', {
+            'label': 'Auto 1',
+            'time_of_day': '06:00',
+            'nutrition_id': nutrition_id,
+            'nutrition_amount': 20.0,
+            'enabled': True,
+        })
+        self.assertEqual(status, 201)
+        schedule_id = created['id']
+
+        status, updated = self.make_request('PUT', f'/api/feeding-schedules/{schedule_id}', {
+            'label': 'Auto 1 Updated',
+            'time_of_day': '06:30',
+            'nutrition_id': nutrition_id,
+            'nutrition_amount': 25.0,
+            'enabled': True,
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(updated.get('success'))
+
+        test_date = '2099-02-10'
+        status, batch = self.make_request('POST', '/api/feeding-schedules/batch-log', {
+            'date': test_date,
+            'tz': 'Asia/Taipei',
+            'items': [{
+                'schedule_id': schedule_id,
+                'time_of_day': '06:30',
+                'nutrition_id': nutrition_id,
+                'nutrition_amount': 25.0,
+            }],
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(batch['created'], 1)
+        self.assertEqual(batch['skipped'], 0)
+
+        # Repeating batch-log on the same date skips duplicate
+        status, batch_dup = self.make_request('POST', '/api/feeding-schedules/batch-log', {
+            'date': test_date,
+            'tz': 'Asia/Taipei',
+            'items': [{
+                'schedule_id': schedule_id,
+                'time_of_day': '06:30',
+                'nutrition_id': nutrition_id,
+                'nutrition_amount': 25.0,
+            }],
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(batch_dup['created'], 0)
+        self.assertEqual(batch_dup['skipped'], 1)
+
+        status, sched_data = self.make_request(
+            'GET', f'/api/feeding-schedules?date={test_date}&tz=Asia/Taipei'
+        )
+        self.assertEqual(status, 200)
+        match = [s for s in sched_data['schedules'] if s['id'] == schedule_id][0]
+        self.assertEqual(match['label'], 'Auto 1 Updated')
+        self.assertIsNotNone(match['link'])
+        self.assertEqual(match['link']['nutrition_amount'], 25.0)
+        # 06:30 Asia/Taipei (UTC+8) is 22:30 previous day UTC
+        self.assertEqual(match['link']['timestamp'], '2099-02-09 22:30:00')
+
+        # Deleting the schedule cascades the link but keeps the intake record
+        intake_id = match['link']['intake_id']
+        status, _ = self.make_request('DELETE', f'/api/feeding-schedules/{schedule_id}')
+        self.assertEqual(status, 200)
+        status, intakes = self.make_request('GET', '/api/intake?start_date=2099-02-09&end_date=2099-02-10&tz=UTC')
+        self.assertEqual(status, 200)
+        self.assertTrue(any(r['id'] == intake_id for r in intakes))
+
+    def test_34_feeding_schedule_link_and_unlink(self):
+        """Existing unlinked intake records can be bound to and unbound from schedules."""
+        status, nutrition_list = self.make_request('GET', '/api/nutrition')
+        nutrition_id = nutrition_list[0]['id']
+
+        status, created = self.make_request('POST', '/api/feeding-schedules', {
+            'label': 'Auto 2',
+            'time_of_day': '12:00',
+            'nutrition_id': nutrition_id,
+            'nutrition_amount': 15.0,
+        })
+        self.assertEqual(status, 201)
+        schedule_id = created['id']
+
+        test_date = '2099-02-11'
+        status, _ = self.make_request('POST', '/api/intake', {
+            'timestamp': f'{test_date} 12:10:00',
+            'nutrition_id': nutrition_id,
+            'nutrition_amount': 15.0,
+        })
+        self.assertEqual(status, 201)
+
+        status, sched_data = self.make_request('GET', f'/api/feeding-schedules?date={test_date}&tz=UTC')
+        self.assertEqual(status, 200)
+        self.assertEqual(len(sched_data['unlinked_intakes']), 1)
+        intake_id = sched_data['unlinked_intakes'][0]['id']
+
+        status, link_resp = self.make_request('POST', '/api/feeding-schedules/link', {
+            'date': test_date,
+            'schedule_id': schedule_id,
+            'intake_id': intake_id,
+        })
+        self.assertEqual(status, 201)
+        link_id = link_resp['id']
+
+        status, sched_data = self.make_request('GET', f'/api/feeding-schedules?date={test_date}&tz=UTC')
+        self.assertEqual(len(sched_data['unlinked_intakes']), 0)
+
+        status, _ = self.make_request('DELETE', f'/api/feeding-schedules/link/{link_id}')
+        self.assertEqual(status, 200)
+
+        status, sched_data = self.make_request('GET', f'/api/feeding-schedules?date={test_date}&tz=UTC')
+        self.assertEqual(len(sched_data['unlinked_intakes']), 1)
+
+    def test_35_intake_presets_crud(self):
+        """Intake presets store nutrition and supplement items and can be deleted."""
+        status, nutrition_list = self.make_request('GET', '/api/nutrition')
+        status, supplement_list = self.make_request('GET', '/api/supplements')
+        nutrition_id = nutrition_list[0]['id']
+        supplement_id = supplement_list[0]['id']
+
+        status, created = self.make_request('POST', '/api/intake-presets', {
+            'name': 'Manual Morning',
+            'default_time': '08:00',
+            'items': [
+                {'item_type': 'nutrition', 'item_id': nutrition_id, 'amount': 80.0},
+                {'item_type': 'supplement', 'item_id': supplement_id, 'amount': 1.0},
+            ],
+        })
+        self.assertEqual(status, 201)
+        preset_id = created['id']
+
+        status, presets = self.make_request('GET', '/api/intake-presets')
+        self.assertEqual(status, 200)
+        match = [p for p in presets if p['id'] == preset_id][0]
+        self.assertEqual(match['name'], 'Manual Morning')
+        self.assertEqual(match['default_time'], '08:00')
+        self.assertEqual(len(match['items']), 2)
+
+        status, _ = self.make_request('DELETE', f'/api/intake-presets/{preset_id}')
+        self.assertEqual(status, 200)
+        status, presets = self.make_request('GET', '/api/intake-presets')
+        self.assertFalse(any(p['id'] == preset_id for p in presets))
+
 
 
 

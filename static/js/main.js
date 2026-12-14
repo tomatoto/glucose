@@ -9,6 +9,9 @@ function initializeApp() {
     initializeForms();
     initializeDynamicItems();
     initializeDateInputs();
+    if (typeof initializeIntakeWorkflow === 'function') {
+        initializeIntakeWorkflow();
+    }
 
     // Dashboard update buttons
     document.getElementById('update-glucose-chart-btn').addEventListener('click', loadGlucoseChart);
